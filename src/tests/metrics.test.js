@@ -64,6 +64,44 @@ test('records latency by route pattern, not raw URL', async () => {
   expect(latency.unit).toBe('ms');
 });
 
+test('latency is the average time per request for each endpoint', async () => {
+  let now = 1000;
+  jest.spyOn(performance, 'now').mockImplementation(() => (now += 100));
+
+  await request(app).get('/api/item/1');
+  await request(app).get('/api/item/2');
+
+  const [point] = findMetric(metrics.buildMetrics(), 'http_request_latency').gauge.dataPoints;
+  expect(point.asDouble).toBe(100);
+});
+
+test('data points are timestamped in nanoseconds', () => {
+  jest.spyOn(Date, 'now').mockReturnValue(1700000000000);
+
+  const [point] = findMetric(metrics.buildMetrics(), 'cpu_usage').gauge.dataPoints;
+
+  expect(point.timeUnixNano).toBe(1700000000000 * 1000000);
+});
+
+test('active users seen exactly five minutes ago still count', () => {
+  const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+  metrics.userActive(1);
+
+  now.mockReturnValue(1_000_000 + 5 * 60 * 1000);
+  const activeUsers = findMetric(metrics.buildMetrics(), 'active_users');
+
+  expect(activeUsers.gauge.dataPoints[0].asInt).toBe(1);
+});
+
+test('pizza latency is tracked again after a report', async () => {
+  metrics.pizzaPurchase(true, 100, 0.05, 2);
+  await metrics.report();
+
+  metrics.pizzaPurchase(true, 50, 0.01, 1);
+
+  expect(findMetric(metrics.buildMetrics(), 'pizza_latency').gauge.dataPoints[0].asDouble).toBe(50);
+});
+
 test('every data point carries the configured source', async () => {
   await request(app).get('/api/item/1');
 
@@ -150,14 +188,17 @@ test('active users drops users not seen for five minutes', () => {
 });
 
 test('report sends metrics to Grafana and resets latency', async () => {
+  const error = jest.spyOn(console, 'error').mockImplementation(() => {});
   await request(app).get('/api/item/1');
 
   await metrics.report();
 
   expect(global.fetch).toHaveBeenCalledTimes(1);
+  expect(error).not.toHaveBeenCalled();
   const [url, options] = global.fetch.mock.calls[0];
   expect(url).toBe('https://grafana.test/otlp/v1/metrics');
-  expect(options.headers.Authorization).toBe('Bearer 123:test-key');
+  expect(options.method).toBe('POST');
+  expect(options.headers).toEqual({ Authorization: 'Bearer 123:test-key', 'Content-Type': 'application/json' });
   const sent = JSON.parse(options.body).resourceMetrics[0].scopeMetrics[0].metrics;
   expect(sent.map((m) => m.name)).toEqual(['cpu_usage', 'memory_usage', 'pizzas_sold', 'pizza_failures', 'revenue', 'auth_attempts', 'active_users', 'http_requests', 'http_request_latency']);
 
@@ -218,4 +259,13 @@ test('startReporting does nothing without a Grafana endpoint', async () => {
   await jest.advanceTimersByTimeAsync(5000);
 
   expect(global.fetch).not.toHaveBeenCalled();
+});
+
+// Like the test above, this replaces config.js for the rest of the file, so it must stay last.
+test('startReporting does nothing when metrics are not configured', () => {
+  jest.resetModules();
+  jest.doMock('../config.js', () => ({}));
+  const unconfigured = require('../metrics.js');
+
+  expect(() => unconfigured.startReporting(1000)).not.toThrow();
 });

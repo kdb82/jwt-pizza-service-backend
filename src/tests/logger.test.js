@@ -23,14 +23,149 @@ test('sanitizes nested secrets and token-like strings', () => {
 
 test('sends sanitized Loki JSON using Basic authentication', async () => {
   const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue({ ok: true });
+  jest.spyOn(Date, 'now').mockReturnValue(1700000000000);
   await logger.log('info', 'http', { method: 'POST', reqBody: { password: 'hidden' } });
   const [url, options] = fetchMock.mock.calls[0];
   const body = JSON.parse(options.body);
+  const expectedAuth = Buffer.from(`${config.logging.accountId}:${config.logging.apiKey}`).toString('base64');
   expect(url).toBe(config.logging.endpointUrl);
-  expect(options.headers.Authorization).toMatch(/^Basic /);
+  expect(options.method).toBe('POST');
+  expect(options.headers).toEqual({ 'Content-Type': 'application/json', Authorization: `Basic ${expectedAuth}` });
   expect(body.streams[0].stream).toMatchObject({ component: config.logging.source, type: 'http' });
-  expect(body.streams[0].values[0][0]).toMatch(/^\d+$/);
+  expect(body.streams[0].values[0][0]).toBe('1700000000000000000');
   expect(body.streams[0].values[0][1]).not.toContain('hidden');
+});
+
+test('sanitize redacts every sensitive key spelling', () => {
+  const clean = logger.sanitize({ apikey: 'a', creditcard: 'b', cardnumber: 'c', name: 'kept' });
+
+  expect(clean).toEqual({ apikey: '[REDACTED]', creditcard: '[REDACTED]', cardnumber: '[REDACTED]', name: 'kept' });
+});
+
+test('sanitize redacts key=value secrets in any quoting or spacing', () => {
+  expect(logger.sanitize('password = "two words" next')).toBe('password=[REDACTED] next');
+  expect(logger.sanitize("token:'quoted value' next")).toBe('token=[REDACTED] next');
+  expect(logger.sanitize('secret: plain next')).toBe('secret=[REDACTED] next');
+  expect(logger.sanitize('apikey=k1 next')).toBe('apikey=[REDACTED] next');
+});
+
+test('sanitize redacts token-shaped values inside plain text', () => {
+  expect(logger.sanitize('auth Bearer  abc123')).toBe('auth Bearer [REDACTED]');
+  expect(logger.sanitize('key glc_abc123 end')).toBe('key [REDACTED] end');
+  expect(logger.sanitize('jwt aaa.bbb.ccc end')).toBe('jwt [REDACTED] end');
+  expect(logger.sanitize('mail ab@cd.org end')).toBe('mail [REDACTED] end');
+});
+
+test('sanitize parses JSON strings with leading whitespace', () => {
+  expect(logger.sanitize('  {"password":"p","name":"n"}')).toEqual({ password: '[REDACTED]', name: 'n' });
+});
+
+test('sanitize keeps arrays, buffers and circular references safe', () => {
+  const circular = { name: 'loop' };
+  circular.self = circular;
+
+  expect(logger.sanitize({ items: [{ apiKey: 'k', name: 'n' }] })).toEqual({ items: [{ apiKey: '[REDACTED]', name: 'n' }] });
+  expect(logger.sanitize(Buffer.from('binary'))).toBe('[Binary body]');
+  expect(logger.sanitize(circular)).toEqual({ name: 'loop', self: '[Circular]' });
+});
+
+test('log does not send when logging is not configured', async () => {
+  const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue({ ok: true });
+  const savedLogging = config.logging;
+
+  try {
+    for (const missing of ['endpointUrl', 'accountId', 'apiKey']) {
+      config.logging = { ...savedLogging, [missing]: '' };
+      await logger.log('info', 'http', {});
+    }
+    config.logging = undefined;
+    await logger.log('info', 'http', {});
+  } finally {
+    config.logging = savedLogging;
+  }
+
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+test('log reports when Grafana rejects or cannot be reached', async () => {
+  const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+  const fetchMock = jest.spyOn(global, 'fetch');
+
+  fetchMock.mockResolvedValueOnce({ ok: true });
+  await logger.log('info', 'http', {});
+  expect(error).not.toHaveBeenCalled();
+
+  fetchMock.mockResolvedValueOnce({ ok: false, status: 503 });
+  await logger.log('info', 'http', {});
+  expect(error).toHaveBeenCalledWith('Grafana log push failed (HTTP 503)');
+
+  fetchMock.mockRejectedValueOnce(new Error('network down'));
+  await logger.log('info', 'http', {});
+  expect(error).toHaveBeenCalledWith('Grafana log push failed');
+});
+
+test('HTTP log level follows the response status', async () => {
+  const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue({ ok: true });
+  const app = express();
+  app.use(logger.httpLogger);
+  app.get('/status/:code', (req, res) => res.status(Number(req.params.code)).json({ ok: true }));
+
+  for (const code of [200, 399, 400, 499, 500]) {
+    await request(app).get(`/status/${code}`);
+  }
+
+  const streams = fetchMock.mock.calls.map(([, options]) => JSON.parse(options.body).streams[0]);
+  const byStatus = Object.fromEntries(streams.map((s) => [JSON.parse(s.values[0][1]).statusCode, s]));
+  expect(Object.fromEntries(Object.entries(byStatus).map(([code, s]) => [code, s.stream.level]))).toEqual({
+    200: 'info',
+    399: 'info',
+    400: 'warn',
+    499: 'warn',
+    500: 'error',
+  });
+  streams.forEach((s) => expect(s.stream.type).toBe('http'));
+  expect(JSON.parse(byStatus[200].values[0][1])).not.toHaveProperty('name');
+  expect(JSON.parse(byStatus[200].values[0][1])).not.toHaveProperty('message');
+});
+
+test('database logger redacts every quoted SQL literal', async () => {
+  const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue({ ok: true });
+
+  await logger.dbLogger(`SELECT * FROM user WHERE name='O''Brien' AND title="big ""pie""" AND id=5`);
+
+  const stream = JSON.parse(fetchMock.mock.calls[0][1].body).streams[0];
+  expect(stream.stream).toMatchObject({ level: 'info', type: 'db' });
+  expect(JSON.parse(stream.values[0][1]).query).toBe(`SELECT * FROM user WHERE name='[REDACTED]' AND title='[REDACTED]' AND id=5`);
+});
+
+test('factory log level is info for success and error from 400', async () => {
+  const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue({ ok: true });
+
+  await logger.factoryLogger({ order: { id: 1 } }, { reportUrl: 'https://example.com' }, 200);
+  await logger.factoryLogger({ order: { id: 1 } }, { message: 'bad order' }, 400);
+
+  const [success, failure] = fetchMock.mock.calls.map(([, options]) => JSON.parse(options.body).streams[0]);
+  expect(success.stream).toMatchObject({ level: 'info', type: 'factory' });
+  expect(JSON.parse(success.values[0][1])).not.toHaveProperty('name');
+  expect(failure.stream.level).toBe('error');
+});
+
+test('factory failure without a body is described by its status', async () => {
+  const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue({ ok: true });
+
+  await logger.factoryLogger({ order: { id: 1 } }, null, 502);
+
+  const line = JSON.parse(JSON.parse(fetchMock.mock.calls[0][1].body).streams[0].values[0][1]);
+  expect(line.message).toBe('Factory HTTP 502');
+});
+
+test('error logger handles a missing error outside a request', async () => {
+  const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue({ ok: true });
+
+  await logger.errorLogger(undefined);
+
+  const stream = JSON.parse(fetchMock.mock.calls[0][1].body).streams[0];
+  expect(stream.stream).toMatchObject({ level: 'error', type: 'unhandledError' });
 });
 
 test('database logger preserves query structure but not SQL literals', async () => {

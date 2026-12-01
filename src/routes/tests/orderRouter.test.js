@@ -4,6 +4,7 @@ const app = require('../../service');
 const config = require('../../config');
 const { DB } = require('../../database/database');
 const metrics = require('../../metrics');
+const logger = require('../../logger');
 
 let diner;
 let dinerAuthToken;
@@ -94,12 +95,31 @@ test('create order returns the order and factory result', async () => {
     json: jest.fn().mockResolvedValue({ reportUrl: 'https://example.com/report', jwt: 'factory-token' }),
   });
   const purchase = jest.spyOn(metrics, 'pizzaPurchase');
+  steppingClock();
 
   const orderRes = await request(app).post('/api/order').set('Authorization', `Bearer ${dinerAuthToken}`).send(orderRequest);
 
   expect(orderRes.status).toBe(200);
   expect(orderRes.body).toEqual({ order: savedOrder, followLinkToEndChaos: 'https://example.com/report', jwt: 'factory-token' });
-  expect(purchase).toHaveBeenCalledWith(true, expect.any(Number), 0.01, 1);
+  expect(purchase).toHaveBeenCalledWith(true, CLOCK_STEP_MS, 0.01, 1);
+});
+
+test('create order sends the diner and order to the factory', async () => {
+  const orderRequest = { franchiseId: 1, storeId: 1, items: [{ menuId: 1, description: 'Test Pizza', price: 0.01 }] };
+  const savedOrder = { ...orderRequest, id: 4 };
+  jest.spyOn(DB, 'addDinerOrder').mockResolvedValue(savedOrder);
+  const fetchMock = jest.spyOn(global, 'fetch').mockResolvedValue({
+    ok: true,
+    json: jest.fn().mockResolvedValue({ reportUrl: 'https://example.com/report', jwt: 'factory-token' }),
+  });
+
+  await request(app).post('/api/order').set('Authorization', `Bearer ${dinerAuthToken}`).send(orderRequest);
+
+  expect(fetchMock).toHaveBeenCalledWith(`${config.factory.url}/api/order`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', authorization: `Bearer ${config.factory.apiKey}` },
+    body: JSON.stringify({ diner: { id: diner.id, name: diner.name, email: diner.email }, order: savedOrder }),
+  });
 });
 
 test('create order reports a factory failure', async () => {
@@ -110,12 +130,13 @@ test('create order reports a factory failure', async () => {
     json: jest.fn().mockResolvedValue({ reportUrl: 'https://example.com/failure' }),
   });
   const purchase = jest.spyOn(metrics, 'pizzaPurchase');
+  steppingClock();
 
   const orderRes = await request(app).post('/api/order').set('Authorization', `Bearer ${dinerAuthToken}`).send(orderRequest);
 
   expect(orderRes.status).toBe(500);
   expect(orderRes.body).toEqual({ message: 'Failed to fulfill order at factory', followLinkToEndChaos: 'https://example.com/failure' });
-  expect(purchase).toHaveBeenCalledWith(false, expect.any(Number), 0, 1);
+  expect(purchase).toHaveBeenCalledWith(false, CLOCK_STEP_MS, 0, 1);
 });
 
 test('create order records a failed purchase when the factory cannot be reached', async () => {
@@ -123,10 +144,21 @@ test('create order records a failed purchase when the factory cannot be reached'
   jest.spyOn(DB, 'addDinerOrder').mockResolvedValue({ ...orderRequest, id: 3 });
   jest.spyOn(global, 'fetch').mockRejectedValue(new Error('factory unreachable'));
   const purchase = jest.spyOn(metrics, 'pizzaPurchase');
+  const factoryLog = jest.spyOn(logger, 'factoryLogger');
+  steppingClock();
 
   const orderRes = await request(app).post('/api/order').set('Authorization', `Bearer ${dinerAuthToken}`).send(orderRequest);
 
   expect(orderRes.status).toBe(500);
   expect(orderRes.body.message).toBe('factory unreachable');
-  expect(purchase).toHaveBeenCalledWith(false, expect.any(Number), 0, 1);
+  expect(purchase).toHaveBeenCalledWith(false, CLOCK_STEP_MS, 0, 1);
+  expect(factoryLog).toHaveBeenCalledWith(expect.objectContaining({ order: expect.objectContaining({ id: 3 }) }), { error: 'factory unreachable' }, 500, expect.any(Error));
 });
+
+// Each performance.now() call advances the clock by CLOCK_STEP_MS, so the factory latency
+// (two consecutive calls in the order route) is exactly one step.
+const CLOCK_STEP_MS = 100;
+function steppingClock() {
+  let now = 1000;
+  jest.spyOn(performance, 'now').mockImplementation(() => (now += CLOCK_STEP_MS));
+}

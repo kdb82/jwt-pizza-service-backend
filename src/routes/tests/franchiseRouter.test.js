@@ -109,7 +109,7 @@ test('cannot create a store for a missing franchise', async () => {
 test('admin can create a store', async () => {
   const franchise = { id: 1, name: 'Test Franchise', admins: [] };
   const store = { id: 2, franchiseId: 1, name: 'Test Store' };
-  jest.spyOn(DB, 'getFranchise').mockResolvedValue(franchise);
+  const getFranchise = jest.spyOn(DB, 'getFranchise').mockResolvedValue(franchise);
   const createStore = jest.spyOn(DB, 'createStore').mockResolvedValue(store);
 
   const storeRes = await request(app)
@@ -119,11 +119,42 @@ test('admin can create a store', async () => {
 
   expect(storeRes.status).toBe(200);
   expect(storeRes.body).toEqual(store);
+  expect(getFranchise).toHaveBeenCalledWith({ id: 1 });
   expect(createStore).toHaveBeenCalledWith(1, { name: store.name });
 });
 
-test('franchise admin can delete a store', async () => {
-  const franchise = { id: 1, name: 'Test Franchise', admins: [{ id: franchisee.id }] };
+test('diner cannot create a store for a franchise they do not run', async () => {
+  jest.spyOn(DB, 'getFranchise').mockResolvedValue({ id: 1, name: 'Test Franchise', admins: [{ id: franchisee.id }] });
+  const createStore = jest.spyOn(DB, 'createStore');
+
+  const storeRes = await request(app)
+    .post('/api/franchise/1/store')
+    .set('Authorization', authorizationFor(diner))
+    .send({ name: 'Test Store' });
+
+  expect(storeRes.status).toBe(403);
+  expect(storeRes.body.message).toBe('unable to create a store');
+  expect(createStore).not.toHaveBeenCalled();
+});
+
+test('one of several franchise admins can create a store', async () => {
+  const franchise = { id: 1, name: 'Test Franchise', admins: [{ id: 99 }, { id: franchisee.id }] };
+  const store = { id: 3, franchiseId: 1, name: 'Franchisee Store' };
+  jest.spyOn(DB, 'getFranchise').mockResolvedValue(franchise);
+  const createStore = jest.spyOn(DB, 'createStore').mockResolvedValue(store);
+
+  const storeRes = await request(app)
+    .post('/api/franchise/1/store')
+    .set('Authorization', authorizationFor(franchisee))
+    .send({ name: store.name });
+
+  expect(storeRes.status).toBe(200);
+  expect(storeRes.body).toEqual(store);
+  expect(createStore).toHaveBeenCalledWith(1, { name: store.name });
+});
+
+test('one of several franchise admins can delete a store', async () => {
+  const franchise = { id: 1, name: 'Test Franchise', admins: [{ id: 99 }, { id: franchisee.id }] };
   jest.spyOn(DB, 'getFranchise').mockResolvedValue(franchise);
   const deleteStore = jest.spyOn(DB, 'deleteStore').mockResolvedValue();
 
@@ -132,7 +163,21 @@ test('franchise admin can delete a store', async () => {
     .set('Authorization', authorizationFor(franchisee));
 
   expect(storeRes.status).toBe(200);
+  expect(deleteStore).toHaveBeenCalledWith(1, 2);
+});
+
+test('franchise admin can delete a store', async () => {
+  const franchise = { id: 1, name: 'Test Franchise', admins: [{ id: franchisee.id }] };
+  const getFranchise = jest.spyOn(DB, 'getFranchise').mockResolvedValue(franchise);
+  const deleteStore = jest.spyOn(DB, 'deleteStore').mockResolvedValue();
+
+  const storeRes = await request(app)
+    .delete('/api/franchise/1/store/2')
+    .set('Authorization', authorizationFor(franchisee));
+
+  expect(storeRes.status).toBe(200);
   expect(storeRes.body).toEqual({ message: 'store deleted' });
+  expect(getFranchise).toHaveBeenCalledWith({ id: 1 });
   expect(deleteStore).toHaveBeenCalledWith(1, 2);
 });
 
