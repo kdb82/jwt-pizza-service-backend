@@ -1,5 +1,6 @@
 {
   "collectCoverage": true,
+  "testPathIgnorePatterns": ["/node_modules/", "/dist/"],
   "collectCoverageFrom": [
     "src/**/*.js",
     "!src/**/tests/**",

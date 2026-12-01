@@ -48,6 +48,7 @@ function responseMessage(body) {
 }
 
 function log(level, type, data) {
+  // Stryker disable next-line all: test-only guard; mutating it would send real logs to Grafana during mutation runs
   if (process.env.NODE_ENV === 'test') return Promise.resolve();
   const logging = config.logging;
   if (!logging?.endpointUrl || !logging?.accountId || !logging?.apiKey) return Promise.resolve();
