@@ -5,6 +5,7 @@ const { StatusCodeError, asyncHandler } = require('../endpointHelper.js');
 
 const franchiseRouter = express.Router();
 
+// Stryker disable all: API documentation data, not behavior
 franchiseRouter.docs = [
   {
     method: 'GET',
@@ -54,6 +55,7 @@ franchiseRouter.docs = [
     response: { message: 'store deleted' },
   },
 ];
+// Stryker restore all
 
 // getFranchises
 franchiseRouter.get(

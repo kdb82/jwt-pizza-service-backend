@@ -5,6 +5,7 @@ const { authRouter, setAuth } = require('./authRouter.js');
 
 const userRouter = express.Router();
 
+// Stryker disable all: API documentation data, not behavior
 userRouter.docs = [
   {
     method: 'GET',
@@ -48,6 +49,7 @@ userRouter.docs = [
     response: { message: 'user deleted' },
   },
 ];
+// Stryker restore all
 
 // getUser
 userRouter.get(

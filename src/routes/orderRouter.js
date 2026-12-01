@@ -8,6 +8,7 @@ const logger = require('../logger.js');
 
 const orderRouter = express.Router();
 
+// Stryker disable all: API documentation data, not behavior
 orderRouter.docs = [
   {
     method: 'GET',
@@ -41,6 +42,7 @@ orderRouter.docs = [
     response: { order: { franchiseId: 1, storeId: 1, items: [{ menuId: 1, description: 'Veggie', price: 0.05 }], id: 1 }, jwt: '1111111111' },
   },
 ];
+// Stryker restore all
 
 // getMenu
 orderRouter.get(

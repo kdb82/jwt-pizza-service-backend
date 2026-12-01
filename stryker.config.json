@@ -12,6 +12,6 @@
     "!src/database/**"
   ],
   "coverageAnalysis": "perTest",
-  "reporters": ["html", "clear-text", "progress"],
+  "reporters": ["html", "clear-text", "progress", "json"],
   "ignorePatterns": ["dist"]
 }

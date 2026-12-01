@@ -7,6 +7,7 @@ const metrics = require('../metrics.js');
 
 const authRouter = express.Router();
 
+// Stryker disable all: API documentation data, not behavior
 authRouter.docs = [
   {
     method: 'POST',
@@ -31,6 +32,7 @@ authRouter.docs = [
     response: { message: 'logout successful' },
   },
 ];
+// Stryker restore all
 
 async function setAuthUser(req, res, next) {
   const token = readAuthToken(req);
